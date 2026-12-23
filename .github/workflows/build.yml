@@ -1,5 +1,6 @@
-name: Build APK
+name: build
 on: [push, workflow_dispatch]
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -7,17 +8,21 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
         with:
-          distribution: 'temurin'
-          java-version: '21'
+          distribution: temurin
+          java-version: 17
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
       - run: rm -f pubspec.lock
+      - run: flutter create --platforms=android --project-name sign_test .
       - run: |
-          grep -q "CAMERA" android/app/src/main/AndroidManifest.xml || sed -i 's|<application|<uses-permission android:name="android.permission.CAMERA" />\n    <application|' android/app/src/main/AndroidManifest.xml
+          M=android/app/src/main/AndroidManifest.xml
+          grep -q "android.permission.CAMERA" $M || sed -i 's|<application|<uses-permission android:name="android.permission.CAMERA" />\n    <application|' $M
+          sed -i 's/flutter.minSdkVersion/24/' android/app/build.gradle*
       - run: flutter pub get
+      - run: dart run mediapipe_core:bundle_models
       - run: flutter build apk --release
       - uses: actions/upload-artifact@v4
         with:
-          name: app-release
+          name: sign-test-apk
           path: build/app/outputs/flutter-apk/app-release.apk
