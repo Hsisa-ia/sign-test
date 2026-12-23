@@ -18,7 +18,7 @@ jobs:
       - run: |
           M=android/app/src/main/AndroidManifest.xml
           grep -q "android.permission.CAMERA" $M || sed -i 's|<application|<uses-permission android:name="android.permission.CAMERA" />\n    <application|' $M
-          sed -i 's/flutter.minSdkVersion/24/' android/app/build.gradle*
+          sed -i -E 's/(minSdk(Version)?[ =]+).*/\128/' android/app/build.gradle*
       - run: flutter pub get
       - run: dart run mediapipe_core:bundle_models
       - run: flutter build apk --release
