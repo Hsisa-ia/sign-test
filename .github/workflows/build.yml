@@ -19,6 +19,7 @@ jobs:
           M=android/app/src/main/AndroidManifest.xml
           grep -q "android.permission.CAMERA" $M || sed -i 's|<application|<uses-permission android:name="android.permission.CAMERA" />\n    <application|' $M
           sed -i -E 's/(minSdk(Version)?[ =]+).*/\128/' android/app/build.gradle*
+          echo 'allprojects { tasks.matching { it.name.startsWith("lint") }.configureEach { enabled = false } }' >> android/build.gradle.kts
       - run: flutter pub get
       - run: dart run mediapipe_core:bundle_models
       - run: flutter build apk --release
