@@ -1,10 +1,10 @@
 name: sign_test
-description: Sign Test
-publish_to: 'none'
+description: Sign test app
+publish_to: none
 version: 1.0.0+1
 
 environment:
-  sdk: ^3.5.0
+  sdk: ^3.10.0
 
 dependencies:
   flutter:
@@ -12,11 +12,6 @@ dependencies:
   camera: any
   mediapipe_vision: ^0.7.0
   shared_preferences: any
-
-dev_dependencies:
-  flutter_test:
-    sdk: flutter
-  flutter_lints: ^4.0.0
 
 flutter:
   uses-material-design: true
