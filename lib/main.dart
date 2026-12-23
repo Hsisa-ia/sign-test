@@ -44,7 +44,7 @@ class _SignTestState extends State<SignTest> {
         if (busy) return;
         busy = true;
         try {
-          final input = _toInputImage(img, front);
+          final input = _toInputImage(img);
           if (input != null) {
             final poses = await poseDetector.processImage(input);
             if (poses.isNotEmpty && mounted) {
@@ -67,7 +67,7 @@ class _SignTestState extends State<SignTest> {
     }
   }
 
-  InputImage? _toInputImage(CameraImage img, CameraDescription desc) {
+  InputImage? _toInputImage(CameraImage img) {
     try {
       final format = InputImageFormatValue.fromRawValue(img.format.raw);
       if (format == null) return null;
@@ -92,7 +92,6 @@ class _SignTestState extends State<SignTest> {
     final rs = p.landmarks[PoseLandmarkType.rightShoulder];
     final ls = p.landmarks[PoseLandmarkType.leftShoulder];
     if (rw == null || rs == null || re == null) return '';
-    // I LOVE YOU - يد للفوق بزاف و بعيدة على الجسم
     final dx = (rw.x - rs.x).abs();
     final dy = rs.y - rw.y;
     if (dy > 120 && dx > 80) return 'I LOVE YOU';
@@ -157,7 +156,6 @@ class PosePainter extends CustomPainter {
       [PoseLandmarkType.rightShoulder, PoseLandmarkType.nose],
     ];
     Offset toOff(PoseLandmark l) {
-      // قلب الصورة - كاميرا أمامية
       final x = 1 - (l.x / imgSize.width);
       final y = l.y / imgSize.height;
       return Offset(x * size.width, y * size.height);
