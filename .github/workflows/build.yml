@@ -31,13 +31,9 @@ jobs:
           sed -i -E 's/minSdk[[:space:]]*=[[:space:]]*[^[:space:]]+/minSdk = 28/' android/app/build.gradle.kts
           grep -n minSdk android/app/build.gradle.kts
 
-      - name: Download model
+      - name: Prepare assets folders
         run: |
-          mkdir -p assets/mediapipe
-          curl -L -o assets/mediapipe/hand_landmarker.task https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task
-          ls -lh assets/mediapipe/
-          grep -q "assets/mediapipe/" pubspec.yaml || sed -i '/^  assets:/a\    - assets/mediapipe/' pubspec.yaml
-          grep -A5 "assets:" pubspec.yaml
+          mkdir -p assets/mediapipe assets/model
 
       - name: Fix icon and app name
         run: |
@@ -52,6 +48,10 @@ jobs:
           grep -A5 flutter_launcher_icons pubspec.yaml
 
       - run: flutter pub get
+      - name: Bundle MediaPipe models
+        run: |
+          dart run mediapipe_core:bundle_models
+          ls -lh assets/mediapipe/
       - run: dart run flutter_launcher_icons
       - run: flutter build apk --release
 
