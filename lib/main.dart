@@ -5,10 +5,8 @@ import 'dart:typed_data';
 
 import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:mediapipe_vision/mediapipe_vision.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:tflite_flutter/tflite_flutter.dart';
 
 void main() {
   runApp(const MaterialApp(home: SignTest(), debugShowCheckedModeBanner: false));
@@ -25,7 +23,7 @@ class SignTest extends StatefulWidget {
 
 class _SignTestState extends State<SignTest> {
   CameraController? cam;
-  HandLandmarker? detector;
+  HolisticLandmarker? detector;
   StreamSubscription? sub;
   final clock = Stopwatch()..start();
   int lastTs = 0;
@@ -33,7 +31,10 @@ class _SignTestState extends State<SignTest> {
   bool loading = false;
 
   String status = 'ورك على حل الكاميرا';
-  List<Offset> points = [];
+  List<Offset> rightHand = [];
+  List<Offset> leftHand = [];
+  List<Offset> pose = [];
+  List<Offset> face = [];
   Map<String, List<List<double>>> data = {};
 
   int letterIndex = 0;
@@ -43,55 +44,55 @@ class _SignTestState extends State<SignTest> {
   String? current;
   int stable = 0;
 
-  // وضع الكلمات
   bool wordMode = false;
+  bool wordRead = false;
   bool recordingWord = false;
+  int wordScanLeft = 0;
+  final wordName = TextEditingController();
   final List<List<double>> wordBuffer = [];
-  Interpreter? interpreter;
-  List<String> labels = [];
-  String wordResult = 'دير الإشارة وورك على سجل كلمة';
+  Map<String, List<List<List<double>>>> wordData = {};
+  String wordResult = 'كتب كلمة وورك على سكان كلمة';
 
   String get letter => letters[letterIndex];
+  String get word => wordName.text.trim();
 
   @override
   void initState() {
     super.initState();
     loadData();
-    loadModel();
-  }
-
-  Future<void> loadModel() async {
-    try {
-      interpreter = await Interpreter.fromAsset('assets/model/signs.tflite');
-      final raw = await rootBundle.loadString('assets/model/labels.txt');
-      labels = raw
-          .split('\n')
-          .map((e) => e.trim().replaceFirst(RegExp(r'^\d+\s*[:\-]\s*'), ''))
-          .where((e) => e.isNotEmpty)
-          .toList();
-      if (mounted) setState(() => wordResult = 'الموديل واجد ✅ ${labels.length} كلمة');
-    } catch (e) {
-      if (mounted) setState(() => wordResult = 'خطأ فالموديل: $e');
-    }
   }
 
   Future<void> loadData() async {
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString('signs');
-    if (raw == null || !mounted) return;
-    final map = jsonDecode(raw) as Map<String, dynamic>;
+    final rawWords = prefs.getString('words2');
+    if (!mounted) return;
     setState(() {
-      data = map.map((k, v) => MapEntry(
-          k,
-          (v as List)
-              .map((s) => (s as List).map((n) => (n as num).toDouble()).toList())
-              .toList()));
+      if (raw != null) {
+        final map = jsonDecode(raw) as Map<String, dynamic>;
+        data = map.map((k, v) => MapEntry(
+            k,
+            (v as List)
+                .map((s) => (s as List).map((n) => (n as num).toDouble()).toList())
+                .toList()));
+      }
+      if (rawWords != null) {
+        final map = jsonDecode(rawWords) as Map<String, dynamic>;
+        wordData = map.map((k, v) => MapEntry(
+            k,
+            (v as List)
+                .map((seq) => (seq as List)
+                    .map((f) => (f as List).map((n) => (n as num).toDouble()).toList())
+                    .toList())
+                .toList()));
+      }
     });
   }
 
   Future<void> saveData() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('signs', jsonEncode(data));
+    await prefs.setString('words2', jsonEncode(wordData));
   }
 
   Future<void> startCamera() async {
@@ -106,10 +107,9 @@ class _SignTestState extends State<SignTest> {
         (c) => c.lensDirection == CameraLensDirection.front,
         orElse: () => cams.first,
       );
-      detector = await HandLandmarker.create(HandLandmarkerOptions(
-        model: VisionModels.handLandmarker,
+      detector = await HolisticLandmarker.create(HolisticLandmarkerOptions(
+        model: VisionModels.holisticLandmarker,
         runningMode: RunningMode.liveStream,
-        numHands: 2,
       ));
       sub = detector!.results.listen(onResult);
       final controller = CameraController(
@@ -137,7 +137,7 @@ class _SignTestState extends State<SignTest> {
 
   void onFrame(CameraImage image) {
     var ts = clock.elapsedMilliseconds;
-    if (busy || detector == null || ts - lastTs < 80) return;
+    if (busy || detector == null || ts - lastTs < 50) return;
     busy = true;
     lastTs = ts;
     try {
@@ -193,7 +193,21 @@ class _SignTestState extends State<SignTest> {
     return (pixels: out, width: outW, height: outH);
   }
 
-  // 42 رقم ليد وحدة: المعصم هو الأصل
+  // كيخلي الخطوط يتحركو بسلاسة
+  List<Offset> smooth(List<Offset> old, List<Offset> next) {
+    if (old.length != next.length) return next;
+    return [
+      for (var i = 0; i < next.length; i++)
+        Offset(old[i].dx + (next[i].dx - old[i].dx) * 0.6,
+            old[i].dy + (next[i].dy - old[i].dy) * 0.6)
+    ];
+  }
+
+  List<Offset> toOffsets(dynamic list) => [
+        for (final p in list)
+          Offset((p.x as num).toDouble(), (p.y as num).toDouble())
+      ];
+
   ({List<double> f, double scale}) handFeatures(List<Offset> p, double w, double h) {
     final rel = [for (final q in p) Offset((q.dx - p[0].dx) * w, (q.dy - p[0].dy) * h)];
     final scale = rel.map((o) => o.distance).reduce(max);
@@ -201,95 +215,111 @@ class _SignTestState extends State<SignTest> {
     return (f: [for (final o in rel) ...[o.dx / s, o.dy / s]], scale: s);
   }
 
-  // 89 رقم كيفما تعلم الموديل
-  List<double> wordFeatures(List<List<Offset>> hands, Size preview) {
-    final w = preview.height, h = preview.width; // الصورة بالطول
-    final out = List<double>.filled(89, 0);
+  // اليدين بجوج + الجسم + الوجه
+  List<double> wordFeatures() {
+    final preview = cam!.value.previewSize!;
+    final w = preview.height, h = preview.width;
+    final out = List<double>.filled(115, 0);
+    final hands = [if (rightHand.length == 21) rightHand, if (leftHand.length == 21) leftHand];
     out[0] = hands.length.toDouble();
-    if (hands.isEmpty) return out;
-    final first = handFeatures(hands[0], w, h);
-    out.setRange(1, 43, first.f);
-    if (hands.length > 1) {
-      final second = handFeatures(hands[1], w, h);
-      out.setRange(43, 85, second.f);
-      out[85] = (hands[1][0].dx - hands[0][0].dx) * w / first.scale;
-      out[86] = (hands[1][0].dy - hands[0][0].dy) * h / first.scale;
+    if (hands.isNotEmpty) {
+      final first = handFeatures(hands[0], w, h);
+      out.setRange(1, 43, first.f);
+      if (hands.length > 1) {
+        final second = handFeatures(hands[1], w, h);
+        out.setRange(43, 85, second.f);
+        out[85] = (hands[1][0].dx - hands[0][0].dx) * w / first.scale;
+        out[86] = (hands[1][0].dy - hands[0][0].dy) * h / first.scale;
+      }
+      out[87] = hands[0][0].dx;
+      out[88] = hands[0][0].dy;
     }
-    out[87] = hands[0][0].dx;
-    out[88] = hands[0][0].dy;
+    // الجسم: الكتاف، الكوع، المعصم، الحوض
+    if (pose.length >= 33) {
+      const idx = [11, 12, 13, 14, 15, 16, 23, 24];
+      for (var i = 0; i < idx.length; i++) {
+        out[89 + i * 2] = pose[idx[i]].dx;
+        out[90 + i * 2] = pose[idx[i]].dy;
+      }
+    }
+    // الوجه: النيف، الفم، العينين
+    if (face.length > 263) {
+      const idx = [1, 13, 14, 33, 263];
+      for (var i = 0; i < idx.length; i++) {
+        out[105 + i * 2] = face[idx[i]].dx;
+        out[106 + i * 2] = face[idx[i]].dy;
+      }
+    }
     return out;
   }
 
+  void addWordFrame(List<double> f) {
+    if (wordScanLeft > 0) {
+      wordBuffer.add(f);
+      wordScanLeft--;
+      wordResult = 'كنسكاني $word ... عاود الإشارة وبدل الزاوية ($wordScanLeft)';
+      if (wordBuffer.length >= 15) {
+        wordData.putIfAbsent(word, () => []).add(List.of(wordBuffer));
+        wordBuffer.clear();
+      }
+      if (wordScanLeft == 0) {
+        wordResult = 'تسجلات $word ✅ [${wordData[word]?.length ?? 0}]';
+        saveData();
+      }
+    } else if (recordingWord) {
+      wordBuffer.add(f);
+      wordResult = 'كنقرا... ${wordBuffer.length}/15';
+      if (wordBuffer.length >= 15) {
+        recordingWord = false;
+        predictWord();
+      }
+    }
+  }
+
   void predictWord() {
-    if (interpreter == null || labels.length < 171) {
-      setState(() => wordResult = 'الموديل مازال ما واجدش');
-      return;
-    }
-    final output = [List<double>.filled(100, 0)];
-    interpreter!.run([wordBuffer], output);
-    final scores = output[0];
-    var best = 0;
-    for (var i = 1; i < scores.length; i++) {
-      if (scores[i] > scores[best]) best = i;
-    }
-    setState(() {
-      wordResult = '${labels[71 + best]}  (${(scores[best] * 100).round()}%)';
+    String? best;
+    var bestD = double.infinity;
+    wordData.forEach((label, samples) {
+      for (final s in samples) {
+        var d = 0.0;
+        for (var t = 0; t < 15; t++) {
+          for (var i = 0; i < 115; i++) {
+            final diff = wordBuffer[t][i] - s[t][i];
+            d += diff * diff;
+          }
+        }
+        d = sqrt(d / 15);
+        if (d < bestD) {
+          bestD = d;
+          best = label;
+        }
+      }
     });
+    wordResult = best == null ? 'مازال ما علمتي حتى كلمة' : '$best  (${bestD.toStringAsFixed(2)})';
   }
 
   void onResult(dynamic result) {
-    if (!mounted) return;
-    if (result.handLandmarks.isEmpty) {
-      setState(() {
-        points = [];
+    if (!mounted || cam == null) return;
+    setState(() {
+      rightHand = smooth(rightHand, toOffsets(result.rightHandLandmarks));
+      leftHand = smooth(leftHand, toOffsets(result.leftHandLandmarks));
+      pose = smooth(pose, toOffsets(result.poseLandmarks));
+      face = smooth(face, toOffsets(result.faceLandmarks));
+
+      if (wordMode) {
+        addWordFrame(wordFeatures());
+        return;
+      }
+      final hand = rightHand.length == 21 ? rightHand : leftHand;
+      if (hand.length != 21) {
         current = null;
         stable = 0;
-        if (recordingWord) {
-          wordBuffer.add(List<double>.filled(89, 0));
-          if (wordBuffer.length >= 15) {
-            recordingWord = false;
-            predictWord();
-          }
-        }
-      });
-      return;
-    }
-    // اليد اليمنى هي الأولى، اليسرى هي الثانية
-    final idx = List<int>.generate(result.handLandmarks.length, (i) => i);
-    idx.sort((a, b) {
-      String side(int i) {
-        try {
-          return result.handedness[i].first.categoryName.toString();
-        } catch (_) {
-          return '';
-        }
+        return;
       }
-      return (side(a) == 'Right' ? 0 : 1).compareTo(side(b) == 'Right' ? 0 : 1);
-    });
-    final hands = <List<Offset>>[
-      for (final i in idx)
-        [
-          for (final p in result.handLandmarks[i])
-            Offset((p.x as num).toDouble(), (p.y as num).toDouble())
-        ]
-    ];
-    final raw = hands.first;
-    final features = handFeatures(raw, cam!.value.previewSize!.height,
-            cam!.value.previewSize!.width)
-        .f;
-
-    setState(() {
-      points = raw;
-      if (wordMode) {
-        if (recordingWord) {
-          wordBuffer.add(wordFeatures(hands, cam!.value.previewSize!));
-          wordResult = 'كنسجل... ${wordBuffer.length}/15';
-          if (wordBuffer.length >= 15) {
-            recordingWord = false;
-            predictWord();
-          }
-        }
-      } else if (scanLeft > 0) {
+      final features = handFeatures(hand, cam!.value.previewSize!.height,
+              cam!.value.previewSize!.width)
+          .f;
+      if (scanLeft > 0) {
         data.putIfAbsent(letter, () => []).add(features);
         scanLeft--;
         status = 'كنسكاني $letter ... دور يدك بشوية ($scanLeft)';
@@ -336,7 +366,7 @@ class _SignTestState extends State<SignTest> {
     sub?.cancel();
     cam?.dispose();
     detector?.dispose();
-    interpreter?.close();
+    wordName.dispose();
     super.dispose();
   }
 
@@ -369,7 +399,7 @@ class _SignTestState extends State<SignTest> {
               padding: const EdgeInsets.all(8),
               child: Text(
                 wordMode
-                    ? wordResult
+                    ? '$wordResult  [${wordData[word]?.length ?? 0}]'
                     : (readMode
                         ? (text.isEmpty ? '...' : text)
                         : '$status  [${data[letter]?.length ?? 0}]'),
@@ -377,10 +407,26 @@ class _SignTestState extends State<SignTest> {
                 style: const TextStyle(color: Colors.white, fontSize: 22),
               ),
             ),
+            if (wordMode && !wordRead)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: TextField(
+                  controller: wordName,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(color: Colors.white, fontSize: 22),
+                  decoration: const InputDecoration(
+                    hintText: 'كتب الكلمة هنا',
+                    hintStyle: TextStyle(color: Colors.white54),
+                  ),
+                  onChanged: (_) => setState(() {}),
+                ),
+              ),
             Expanded(
               child: Center(
                 child: ready
-                    ? CameraPreview(cam!, child: CustomPaint(painter: HandPainter(points)))
+                    ? CameraPreview(cam!,
+                        child: CustomPaint(
+                            painter: BodyPainter(rightHand, leftHand, pose, face)))
                     : button(loading ? 'كنتسنى...' : 'حل الكاميرا 📷',
                         loading ? null : startCamera),
               ),
@@ -389,16 +435,34 @@ class _SignTestState extends State<SignTest> {
               spacing: 8,
               alignment: WrapAlignment.center,
               children: wordMode
-                  ? [
-                      button('سجل كلمة', ready && !recordingWord
-                          ? () => setState(() {
-                                wordBuffer.clear();
-                                recordingWord = true;
-                                wordResult = 'كنسجل... 0/15';
-                              })
-                          : null),
-                      button('حروف', () => setState(() => wordMode = false)),
-                    ]
+                  ? (wordRead
+                      ? [
+                          button('قرا كلمة', ready && !recordingWord
+                              ? () => setState(() {
+                                    wordBuffer.clear();
+                                    recordingWord = true;
+                                    wordResult = 'كنقرا... 0/15';
+                                  })
+                              : null),
+                          button('تعليم', () => setState(() => wordRead = false)),
+                          button('حروف', () => setState(() => wordMode = false)),
+                        ]
+                      : [
+                          button('سكان كلمة', ready && word.isNotEmpty && wordScanLeft == 0
+                              ? () => setState(() {
+                                    wordBuffer.clear();
+                                    wordScanLeft = 90;
+                                  })
+                              : null),
+                          button('حيد هاد الكلمة', word.isEmpty
+                              ? null
+                              : () {
+                                  setState(() => wordData.remove(word));
+                                  saveData();
+                                }),
+                          button('قرا', () => setState(() => wordRead = true)),
+                          button('حروف', () => setState(() => wordMode = false)),
+                        ])
                   : readMode
                       ? [
                           button('فراغ', () => setState(() => text += ' ')),
@@ -428,10 +492,11 @@ class _SignTestState extends State<SignTest> {
   }
 }
 
-class HandPainter extends CustomPainter {
-  HandPainter(this.points);
-  final List<Offset> points;
-  static const bones = [
+class BodyPainter extends CustomPainter {
+  BodyPainter(this.rightHand, this.leftHand, this.pose, this.face);
+  final List<Offset> rightHand, leftHand, pose, face;
+
+  static const handBones = [
     [0, 1, 2, 3, 4],
     [0, 5, 6, 7, 8],
     [5, 9, 10, 11, 12],
@@ -439,23 +504,49 @@ class HandPainter extends CustomPainter {
     [13, 17, 18, 19, 20],
     [0, 17],
   ];
+  static const poseBones = [
+    [11, 12], [11, 13], [13, 15], [12, 14], [14, 16],
+    [11, 23], [12, 24], [23, 24], [23, 25], [25, 27],
+    [24, 26], [26, 28], [0, 11], [0, 12],
+  ];
+  static const faceLines = [
+    [61, 185, 40, 39, 37, 0, 267, 269, 270, 409, 291],
+    [61, 146, 91, 181, 84, 17, 314, 405, 321, 375, 291],
+    [33, 160, 158, 133, 153, 144, 33],
+    [263, 387, 385, 362, 380, 373, 263],
+    [168, 6, 197, 195, 5, 4, 1],
+    [10, 338, 297, 332, 284, 251, 389, 356, 454, 323, 361, 288, 397, 365, 379, 378, 400, 377, 152, 148, 176, 149, 150, 136, 172, 58, 132, 93, 234, 127, 162, 21, 54, 103, 67, 109, 10],
+  ];
+
   @override
   void paint(Canvas canvas, Size size) {
-    if (points.length < 21) return;
-    Offset at(int i) => Offset((1 - points[i].dx) * size.width, points[i].dy * size.height);
-    final line = Paint()
-      ..color = Colors.white
-      ..strokeWidth = 2;
-    for (final chain in bones) {
-      for (var i = 0; i < chain.length - 1; i++) {
-        canvas.drawLine(at(chain[i]), at(chain[i + 1]), line);
+    Offset at(List<Offset> p, int i) =>
+        Offset((1 - p[i].dx) * size.width, p[i].dy * size.height);
+
+    void draw(List<Offset> p, List<List<int>> bones, Color color, double width) {
+      if (p.isEmpty) return;
+      final line = Paint()
+        ..color = color
+        ..strokeWidth = width
+        ..strokeCap = StrokeCap.round;
+      for (final chain in bones) {
+        for (var i = 0; i < chain.length - 1; i++) {
+          if (chain[i] < p.length && chain[i + 1] < p.length) {
+            canvas.drawLine(at(p, chain[i]), at(p, chain[i + 1]), line);
+          }
+        }
+      }
+      for (var i = 0; i < p.length; i++) {
+        canvas.drawCircle(at(p, i), width, Paint()..color = color);
       }
     }
-    for (var i = 0; i < 21; i++) {
-      canvas.drawCircle(at(i), 4, Paint()..color = Colors.pinkAccent);
-    }
+
+    draw(pose, poseBones, Colors.white, 2);
+    draw(face, faceLines, Colors.yellowAccent, 1.5);
+    draw(rightHand, handBones, Colors.pinkAccent, 2.5);
+    draw(leftHand, handBones, Colors.cyanAccent, 2.5);
   }
 
   @override
-  bool shouldRepaint(HandPainter old) => old.points != points;
+  bool shouldRepaint(BodyPainter old) => true;
 }
