@@ -24,6 +24,12 @@ jobs:
           echo 'kotlin.jvm.target.validation.mode=warning' >> android/gradle.properties
           echo 'allprojects { tasks.matching { it.name.startsWith("lint") }.configureEach { enabled = false } }' >> android/build.gradle.kts
       - run: flutter pub get
+      - run: |
+          mkdir -p assets
+          F=$(find . -type f \( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' \) | grep -v '/build/' | head -n 1)
+          echo "ICON=$F"
+          cp "$F" assets/icon.jpg
+          sed -i 's|image_path:.*|image_path: "assets/icon.jpg"|' pubspec.yaml
       - run: dart run flutter_launcher_icons
       - run: dart run mediapipe_core:bundle_models
       - run: flutter build apk --release
