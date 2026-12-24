@@ -14,6 +14,14 @@ dependencies:
   shared_preferences: any
   tflite_flutter: any
 
+dev_dependencies:
+  flutter_launcher_icons: any
+
+flutter_launcher_icons:
+  android: true
+  ios: false
+  image_path: "assets/IMG-20261224-WA7210_edit_1408719590759595.jpg"
+
 flutter:
   uses-material-design: true
   assets:
