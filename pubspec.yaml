@@ -23,4 +23,4 @@ flutter:
 hooks:
   user_defines:
     mediapipe_vision:
-      models: [hand_landmarker]
+      models: [hand_landmarker, holistic_landmarker]
