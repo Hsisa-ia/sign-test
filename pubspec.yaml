@@ -12,11 +12,13 @@ dependencies:
   camera: any
   mediapipe_vision: ^0.7.0
   shared_preferences: any
+  tflite_flutter: any
 
 flutter:
   uses-material-design: true
   assets:
     - assets/mediapipe/
+    - assets/model/
 
 hooks:
   user_defines:
