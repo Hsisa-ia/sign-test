@@ -5,14 +5,16 @@ import 'dart:typed_data';
 
 import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:mediapipe_vision/mediapipe_vision.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:tflite_flutter/tflite_flutter.dart';
 
 void main() {
   runApp(const MaterialApp(home: SignTest(), debugShowCheckedModeBanner: false));
 }
 
-const letters = 'ABCDEFGHIKLMNOPQRSTUVWXY'; // J و Z فيهم حركة
+const letters = 'ABCDEFGHIKLMNOPQRSTUVWXY';
 const samplesPerScan = 40;
 
 class SignTest extends StatefulWidget {
@@ -31,7 +33,7 @@ class _SignTestState extends State<SignTest> {
   bool loading = false;
 
   String status = 'ورك على حل الكاميرا';
-  List<Offset> points = []; // 21 نقطة (0..1)
+  List<Offset> points = [];
   Map<String, List<List<double>>> data = {};
 
   int letterIndex = 0;
@@ -41,12 +43,36 @@ class _SignTestState extends State<SignTest> {
   String? current;
   int stable = 0;
 
+  // وضع الكلمات
+  bool wordMode = false;
+  bool recordingWord = false;
+  final List<List<double>> wordBuffer = [];
+  Interpreter? interpreter;
+  List<String> labels = [];
+  String wordResult = 'دير الإشارة وورك على سجل كلمة';
+
   String get letter => letters[letterIndex];
 
   @override
   void initState() {
     super.initState();
     loadData();
+    loadModel();
+  }
+
+  Future<void> loadModel() async {
+    try {
+      interpreter = await Interpreter.fromAsset('assets/model/signs.tflite');
+      final raw = await rootBundle.loadString('assets/model/labels.txt');
+      labels = raw
+          .split('\n')
+          .map((e) => e.trim().replaceFirst(RegExp(r'^\d+\s*[:\-]\s*'), ''))
+          .where((e) => e.isNotEmpty)
+          .toList();
+      if (mounted) setState(() => wordResult = 'الموديل واجد ✅ ${labels.length} كلمة');
+    } catch (e) {
+      if (mounted) setState(() => wordResult = 'خطأ فالموديل: $e');
+    }
   }
 
   Future<void> loadData() async {
@@ -80,14 +106,12 @@ class _SignTestState extends State<SignTest> {
         (c) => c.lensDirection == CameraLensDirection.front,
         orElse: () => cams.first,
       );
-
       detector = await HandLandmarker.create(HandLandmarkerOptions(
         model: VisionModels.handLandmarker,
         runningMode: RunningMode.liveStream,
-        numHands: 1,
+        numHands: 2,
       ));
       sub = detector!.results.listen(onResult);
-
       final controller = CameraController(
         front,
         ResolutionPreset.medium,
@@ -112,7 +136,6 @@ class _SignTestState extends State<SignTest> {
   }
 
   void onFrame(CameraImage image) {
-    // فريم واحد كل 80ms باش ما يتقالش التيليفون
     var ts = clock.elapsedMilliseconds;
     if (busy || detector == null || ts - lastTs < 80) return;
     busy = true;
@@ -135,7 +158,6 @@ class _SignTestState extends State<SignTest> {
     }
   }
 
-  // NV21 -> RGBA مع تصغير بالنص وتدوير الصورة
   ({Uint8List pixels, int width, int height}) toRgba(CameraImage img, int rotation) {
     final src = img.planes[0].bytes;
     final row = img.planes[0].bytesPerRow;
@@ -144,14 +166,12 @@ class _SignTestState extends State<SignTest> {
     final outW = swap ? h : w, outH = swap ? w : h;
     final out = Uint8List(outW * outH * 4);
     final uvStart = row * img.height;
-
     for (var y = 0; y < h; y++) {
       for (var x = 0; x < w; x++) {
         final sx = x * 2, sy = y * 2;
         final yy = src[sy * row + sx];
         final uv = uvStart + (sy ~/ 2) * row + (sx & ~1);
         final v = src[uv] - 128, u = src[uv + 1] - 128;
-
         var dx = x, dy = y;
         if (rotation == 90) {
           dx = h - 1 - y;
@@ -173,6 +193,50 @@ class _SignTestState extends State<SignTest> {
     return (pixels: out, width: outW, height: outH);
   }
 
+  // 42 رقم ليد وحدة: المعصم هو الأصل
+  ({List<double> f, double scale}) handFeatures(List<Offset> p, double w, double h) {
+    final rel = [for (final q in p) Offset((q.dx - p[0].dx) * w, (q.dy - p[0].dy) * h)];
+    final scale = rel.map((o) => o.distance).reduce(max);
+    final s = scale == 0 ? 1.0 : scale;
+    return (f: [for (final o in rel) ...[o.dx / s, o.dy / s]], scale: s);
+  }
+
+  // 89 رقم كيفما تعلم الموديل
+  List<double> wordFeatures(List<List<Offset>> hands, Size preview) {
+    final w = preview.height, h = preview.width; // الصورة بالطول
+    final out = List<double>.filled(89, 0);
+    out[0] = hands.length.toDouble();
+    if (hands.isEmpty) return out;
+    final first = handFeatures(hands[0], w, h);
+    out.setRange(1, 43, first.f);
+    if (hands.length > 1) {
+      final second = handFeatures(hands[1], w, h);
+      out.setRange(43, 85, second.f);
+      out[85] = (hands[1][0].dx - hands[0][0].dx) * w / first.scale;
+      out[86] = (hands[1][0].dy - hands[0][0].dy) * h / first.scale;
+    }
+    out[87] = hands[0][0].dx;
+    out[88] = hands[0][0].dy;
+    return out;
+  }
+
+  void predictWord() {
+    if (interpreter == null || labels.length < 171) {
+      setState(() => wordResult = 'الموديل مازال ما واجدش');
+      return;
+    }
+    final output = [List<double>.filled(100, 0)];
+    interpreter!.run([wordBuffer], output);
+    final scores = output[0];
+    var best = 0;
+    for (var i = 1; i < scores.length; i++) {
+      if (scores[i] > scores[best]) best = i;
+    }
+    setState(() {
+      wordResult = '${labels[71 + best]}  (${(scores[best] * 100).round()}%)';
+    });
+  }
+
   void onResult(dynamic result) {
     if (!mounted) return;
     if (result.handLandmarks.isEmpty) {
@@ -180,18 +244,52 @@ class _SignTestState extends State<SignTest> {
         points = [];
         current = null;
         stable = 0;
+        if (recordingWord) {
+          wordBuffer.add(List<double>.filled(89, 0));
+          if (wordBuffer.length >= 15) {
+            recordingWord = false;
+            predictWord();
+          }
+        }
       });
       return;
     }
-    final hand = result.handLandmarks.first;
-    final raw = <Offset>[
-      for (final p in hand) Offset((p.x as num).toDouble(), (p.y as num).toDouble())
+    // اليد اليمنى هي الأولى، اليسرى هي الثانية
+    final idx = List<int>.generate(result.handLandmarks.length, (i) => i);
+    idx.sort((a, b) {
+      String side(int i) {
+        try {
+          return result.handedness[i].first.categoryName.toString();
+        } catch (_) {
+          return '';
+        }
+      }
+      return (side(a) == 'Right' ? 0 : 1).compareTo(side(b) == 'Right' ? 0 : 1);
+    });
+    final hands = <List<Offset>>[
+      for (final i in idx)
+        [
+          for (final p in result.handLandmarks[i])
+            Offset((p.x as num).toDouble(), (p.y as num).toDouble())
+        ]
     ];
-    final features = normalize(raw, cam!.value.previewSize!);
+    final raw = hands.first;
+    final features = handFeatures(raw, cam!.value.previewSize!.height,
+            cam!.value.previewSize!.width)
+        .f;
 
     setState(() {
       points = raw;
-      if (scanLeft > 0) {
+      if (wordMode) {
+        if (recordingWord) {
+          wordBuffer.add(wordFeatures(hands, cam!.value.previewSize!));
+          wordResult = 'كنسجل... ${wordBuffer.length}/15';
+          if (wordBuffer.length >= 15) {
+            recordingWord = false;
+            predictWord();
+          }
+        }
+      } else if (scanLeft > 0) {
         data.putIfAbsent(letter, () => []).add(features);
         scanLeft--;
         status = 'كنسكاني $letter ... دور يدك بشوية ($scanLeft)';
@@ -212,18 +310,6 @@ class _SignTestState extends State<SignTest> {
     });
   }
 
-  // المعصم هو الأصل، والحجم ديال اليد ما كيأثرش
-  List<double> normalize(List<Offset> p, Size preview) {
-    // previewSize كيكون بالعرض، وحنا الصورة بالطول
-    final sx = preview.height, sy = preview.width;
-    final rel = [
-      for (final q in p) Offset((q.dx - p[0].dx) * sx, (q.dy - p[0].dy) * sy)
-    ];
-    final scale = rel.map((o) => o.distance).reduce(max);
-    return [for (final o in rel) ...[o.dx / scale, o.dy / scale]];
-  }
-
-  // أقرب 5 ديال العينات (kNN)
   String? classify(List<double> f) {
     final all = <({String label, double d})>[];
     data.forEach((label, samples) {
@@ -237,7 +323,7 @@ class _SignTestState extends State<SignTest> {
     });
     if (all.isEmpty) return null;
     all.sort((a, b) => a.d.compareTo(b.d));
-    if (all.first.d > 1.0) return null; // بعيد بزاف على كاع الحروف
+    if (all.first.d > 1.0) return null;
     final votes = <String, int>{};
     for (final n in all.take(5)) {
       votes[n.label] = (votes[n.label] ?? 0) + 1;
@@ -250,6 +336,7 @@ class _SignTestState extends State<SignTest> {
     sub?.cancel();
     cam?.dispose();
     detector?.dispose();
+    interpreter?.close();
     super.dispose();
   }
 
@@ -270,8 +357,8 @@ class _SignTestState extends State<SignTest> {
         actions: [
           Padding(
             padding: const EdgeInsets.only(right: 16),
-            child: Text(readMode ? (current ?? '?') : letter,
-                style: const TextStyle(fontSize: 36, fontWeight: FontWeight.bold)),
+            child: Text(wordMode ? 'كلمات' : (readMode ? (current ?? '?') : letter),
+                style: const TextStyle(fontSize: 28, fontWeight: FontWeight.bold)),
           ),
         ],
       ),
@@ -281,9 +368,13 @@ class _SignTestState extends State<SignTest> {
             Padding(
               padding: const EdgeInsets.all(8),
               child: Text(
-                readMode ? (text.isEmpty ? '...' : text) : '$status  [${data[letter]?.length ?? 0}]',
+                wordMode
+                    ? wordResult
+                    : (readMode
+                        ? (text.isEmpty ? '...' : text)
+                        : '$status  [${data[letter]?.length ?? 0}]'),
                 textAlign: TextAlign.center,
-                style: const TextStyle(color: Colors.white, fontSize: 18),
+                style: const TextStyle(color: Colors.white, fontSize: 22),
               ),
             ),
             Expanded(
@@ -297,25 +388,38 @@ class _SignTestState extends State<SignTest> {
             Wrap(
               spacing: 8,
               alignment: WrapAlignment.center,
-              children: readMode
+              children: wordMode
                   ? [
-                      button('فراغ', () => setState(() => text += ' ')),
-                      button('مسح', () => setState(() => text = '')),
-                      button('تعليم', () => setState(() => readMode = false)),
+                      button('سجل كلمة', ready && !recordingWord
+                          ? () => setState(() {
+                                wordBuffer.clear();
+                                recordingWord = true;
+                                wordResult = 'كنسجل... 0/15';
+                              })
+                          : null),
+                      button('حروف', () => setState(() => wordMode = false)),
                     ]
-                  : [
-                      button('رجع', () => setState(() => letterIndex = (letterIndex - 1) % letters.length)),
-                      button('سكان', ready ? () => setState(() => scanLeft = samplesPerScan) : null),
-                      button('التالي', () => setState(() => letterIndex = (letterIndex + 1) % letters.length)),
-                      button('حيد هاد الحرف', () {
-                        setState(() => data.remove(letter));
-                        saveData();
-                      }),
-                      button('قرا', () => setState(() {
-                            readMode = true;
-                            scanLeft = 0;
-                          })),
-                    ],
+                  : readMode
+                      ? [
+                          button('فراغ', () => setState(() => text += ' ')),
+                          button('مسح', () => setState(() => text = '')),
+                          button('تعليم', () => setState(() => readMode = false)),
+                          button('كلمات', () => setState(() => wordMode = true)),
+                        ]
+                      : [
+                          button('رجع', () => setState(() => letterIndex = (letterIndex - 1) % letters.length)),
+                          button('سكان', ready ? () => setState(() => scanLeft = samplesPerScan) : null),
+                          button('التالي', () => setState(() => letterIndex = (letterIndex + 1) % letters.length)),
+                          button('حيد هاد الحرف', () {
+                            setState(() => data.remove(letter));
+                            saveData();
+                          }),
+                          button('قرا', () => setState(() {
+                                readMode = true;
+                                scanLeft = 0;
+                              })),
+                          button('كلمات', () => setState(() => wordMode = true)),
+                        ],
             ),
           ],
         ),
@@ -327,7 +431,6 @@ class _SignTestState extends State<SignTest> {
 class HandPainter extends CustomPainter {
   HandPainter(this.points);
   final List<Offset> points;
-
   static const bones = [
     [0, 1, 2, 3, 4],
     [0, 5, 6, 7, 8],
@@ -336,11 +439,9 @@ class HandPainter extends CustomPainter {
     [13, 17, 18, 19, 20],
     [0, 17],
   ];
-
   @override
   void paint(Canvas canvas, Size size) {
     if (points.length < 21) return;
-    // الكاميرا القدامية كتبان بحال المراية
     Offset at(int i) => Offset((1 - points[i].dx) * size.width, points[i].dy * size.height);
     final line = Paint()
       ..color = Colors.white
