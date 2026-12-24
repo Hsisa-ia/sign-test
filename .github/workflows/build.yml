@@ -28,7 +28,8 @@ jobs:
             cp -r /tmp/hsisa_app/android ./android
           fi
           echo "kotlin.jvm.target.validation.mode=warning" >> android/gradle.properties
-          ls android/app/src/main/
+          sed -i -E 's/minSdk[[:space:]]*=[[:space:]]*[^[:space:]]+/minSdk = 28/' android/app/build.gradle.kts
+          grep -n minSdk android/app/build.gradle.kts
 
       - name: Fix icon and app name
         run: |
