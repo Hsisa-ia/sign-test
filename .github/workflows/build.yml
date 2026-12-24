@@ -25,6 +25,8 @@ jobs:
           ICON=$(find assets -maxdepth 1 -type f \( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' \) | head -n 1)
           echo "ICON=$ICON"
           cp "$ICON" assets/icon.jpg
+          pip install pillow -q
+          python3 -c "from PIL import Image; im=Image.open('assets/icon.jpg').convert('RGB'); im.thumbnail((819,819)); bg=Image.new('RGB',(1024,1024),(0,0,0)); bg.paste(im,((1024-im.width)//2,(1024-im.height)//2)); bg.save('assets/icon.jpg')"
           sed -i 's|image_path:.*|image_path: "assets/icon.jpg"|' pubspec.yaml
           grep -q adaptive_icon_foreground pubspec.yaml || sed -i '/image_path:/a\  adaptive_icon_background: "#000000"\n  adaptive_icon_foreground: "assets/icon.jpg"' pubspec.yaml
           sed -i 's|android:label="[^"]*"|android:label="Hsisa"|' android/app/src/main/AndroidManifest.xml
