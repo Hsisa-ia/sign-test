@@ -20,6 +20,15 @@ jobs:
         with:
           channel: stable
 
+      - name: Create android folder if missing
+        run: |
+          if [ ! -f android/app/src/main/AndroidManifest.xml ]; then
+            flutter create --platforms=android --project-name hsisa --org com.hsisa /tmp/hsisa_app
+            rm -rf android
+            cp -r /tmp/hsisa_app/android ./android
+          fi
+          ls android/app/src/main/
+
       - name: Fix icon and app name
         run: |
           ICON=$(find assets -maxdepth 1 -type f \( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' \) | head -n 1)
