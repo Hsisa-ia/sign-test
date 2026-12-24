@@ -1,39 +1,40 @@
-name: build
-on: [push, workflow_dispatch]
+name: Build APK
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
 
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 17
+          java-version: '17'
+
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
-      - run: rm -f pubspec.lock
-      - run: flutter create --platforms=android --project-name sign_test .
-      - run: |
-          M=android/app/src/main/AndroidManifest.xml
-          grep -q "android.permission.CAMERA" $M || sed -i 's|<application|<uses-permission android:name="android.permission.CAMERA" />\n    <application|' $M
-          sed -i 's/android:label="[^"]*"/android:label="Hsisa"/' $M
-          sed -i -E 's/(minSdk(Version)?[ =]+).*/\128/' android/app/build.gradle*
-          sed -i 's/VERSION_11/VERSION_17/g' android/app/build.gradle.kts
-          echo 'kotlin.jvm.target.validation.mode=warning' >> android/gradle.properties
-          echo 'allprojects { tasks.matching { it.name.startsWith("lint") }.configureEach { enabled = false } }' >> android/build.gradle.kts
-      - run: flutter pub get
-      - run: |
-          mkdir -p assets
-          F=$(find . -type f \( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' \) | grep -v '/build/' | head -n 1)
-          echo "ICON=$F"
-          cp "$F" assets/icon.jpg
+
+      - name: Fix icon and app name
+        run: |
+          ICON=$(find assets -maxdepth 1 -type f \( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' \) | head -n 1)
+          echo "ICON=$ICON"
+          cp "$ICON" assets/icon.jpg
           sed -i 's|image_path:.*|image_path: "assets/icon.jpg"|' pubspec.yaml
+          grep -q adaptive_icon_foreground pubspec.yaml || sed -i '/image_path:/a\  adaptive_icon_background: "#000000"\n  adaptive_icon_foreground: "assets/icon.jpg"' pubspec.yaml
+          sed -i 's|android:label="[^"]*"|android:label="Hsisa"|' android/app/src/main/AndroidManifest.xml
+          grep -A5 flutter_launcher_icons pubspec.yaml
+
+      - run: flutter pub get
       - run: dart run flutter_launcher_icons
-      - run: dart run mediapipe_core:bundle_models
       - run: flutter build apk --release
+
       - uses: actions/upload-artifact@v4
         with:
-          name: sign-test-apk
+          name: hsisa-apk
           path: build/app/outputs/flutter-apk/app-release.apk
