@@ -29,29 +29,27 @@ class _SignTestState extends State<SignTest> {
   int lastTs = 0;
   bool busy = false;
   bool loading = false;
+  double zoom = 1, zoomStart = 1;
 
   String status = 'ورك على حل الكاميرا';
-  List<Offset> rightHand = [];
-  List<Offset> leftHand = [];
-  List<Offset> pose = [];
-  List<Offset> face = [];
+  List<Offset> rightHand = [], leftHand = [], pose = [], face = [];
   Map<String, List<List<double>>> data = {};
 
-  int letterIndex = 0;
-  int scanLeft = 0;
+  int letterIndex = 0, scanLeft = 0, stable = 0;
   bool readMode = false;
   String text = '';
   String? current;
-  int stable = 0;
 
-  bool wordMode = false;
-  bool wordRead = false;
-  bool recordingWord = false;
-  int wordScanLeft = 0;
+  // 0 تعليم حروف، 1 تعليم كلمات، 2 محادثة
+  int mode = 0;
   final wordName = TextEditingController();
   final List<List<double>> wordBuffer = [];
   Map<String, List<List<List<double>>>> wordData = {};
   String wordResult = 'كتب كلمة وورك على سكان كلمة';
+  int wordScanLeft = 0;
+  String guess = '?';
+  int cooldown = 0;
+  String lastWord = '';
 
   String get letter => letters[letterIndex];
   String get word => wordName.text.trim();
@@ -69,16 +67,14 @@ class _SignTestState extends State<SignTest> {
     if (!mounted) return;
     setState(() {
       if (raw != null) {
-        final map = jsonDecode(raw) as Map<String, dynamic>;
-        data = map.map((k, v) => MapEntry(
+        data = (jsonDecode(raw) as Map<String, dynamic>).map((k, v) => MapEntry(
             k,
             (v as List)
                 .map((s) => (s as List).map((n) => (n as num).toDouble()).toList())
                 .toList()));
       }
       if (rawWords != null) {
-        final map = jsonDecode(rawWords) as Map<String, dynamic>;
-        wordData = map.map((k, v) => MapEntry(
+        wordData = (jsonDecode(rawWords) as Map<String, dynamic>).map((k, v) => MapEntry(
             k,
             (v as List)
                 .map((seq) => (seq as List)
@@ -102,7 +98,6 @@ class _SignTestState extends State<SignTest> {
     });
     try {
       final cams = await availableCameras();
-      if (cams.isEmpty) throw 'ما لقيتش كاميرا';
       final front = cams.firstWhere(
         (c) => c.lensDirection == CameraLensDirection.front,
         orElse: () => cams.first,
@@ -112,12 +107,8 @@ class _SignTestState extends State<SignTest> {
         runningMode: RunningMode.liveStream,
       ));
       sub = detector!.results.listen(onResult);
-      final controller = CameraController(
-        front,
-        ResolutionPreset.medium,
-        enableAudio: false,
-        imageFormatGroup: ImageFormatGroup.nv21,
-      );
+      final controller = CameraController(front, ResolutionPreset.medium,
+          enableAudio: false, imageFormatGroup: ImageFormatGroup.nv21);
       await controller.initialize();
       if (!mounted) return;
       cam = controller;
@@ -127,32 +118,38 @@ class _SignTestState extends State<SignTest> {
         loading = false;
       });
     } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        status = 'خطأ: $e';
-        loading = false;
-      });
+      if (mounted) {
+        setState(() {
+          status = 'خطأ: $e';
+          loading = false;
+        });
+      }
     }
+  }
+
+  Future<void> setZoom(double z) async {
+    if (cam == null) return;
+    final maxZ = await cam!.getMaxZoomLevel();
+    zoom = z.clamp(1.0, maxZ);
+    await cam!.setZoomLevel(zoom);
+    if (mounted) setState(() {});
   }
 
   void onFrame(CameraImage image) {
     var ts = clock.elapsedMilliseconds;
-    if (busy || detector == null || ts - lastTs < 50) return;
+    if (busy || detector == null || ts - lastTs < 33) return;
     busy = true;
     lastTs = ts;
     try {
       final frame = toRgba(image, cam!.description.sensorOrientation);
       detector!.detectAsync(
         VisionImage.fromPixels(
-          pixels: frame.pixels,
-          width: frame.width,
-          height: frame.height,
-          format: VisionPixelFormat.rgba,
-        ),
+            pixels: frame.pixels,
+            width: frame.width,
+            height: frame.height,
+            format: VisionPixelFormat.rgba),
         timestampMilliseconds: ts,
       );
-    } catch (e) {
-      if (mounted) setState(() => status = 'خطأ فالصورة: $e');
     } finally {
       busy = false;
     }
@@ -193,16 +190,6 @@ class _SignTestState extends State<SignTest> {
     return (pixels: out, width: outW, height: outH);
   }
 
-  // كيخلي الخطوط يتحركو بسلاسة
-  List<Offset> smooth(List<Offset> old, List<Offset> next) {
-    if (old.length != next.length) return next;
-    return [
-      for (var i = 0; i < next.length; i++)
-        Offset(old[i].dx + (next[i].dx - old[i].dx) * 0.6,
-            old[i].dy + (next[i].dy - old[i].dy) * 0.6)
-    ];
-  }
-
   List<Offset> toOffsets(dynamic list) => [
         for (final p in list)
           Offset((p.x as num).toDouble(), (p.y as num).toDouble())
@@ -215,7 +202,6 @@ class _SignTestState extends State<SignTest> {
     return (f: [for (final o in rel) ...[o.dx / s, o.dy / s]], scale: s);
   }
 
-  // اليدين بجوج + الجسم + الوجه
   List<double> wordFeatures() {
     final preview = cam!.value.previewSize!;
     final w = preview.height, h = preview.width;
@@ -234,7 +220,6 @@ class _SignTestState extends State<SignTest> {
       out[87] = hands[0][0].dx;
       out[88] = hands[0][0].dy;
     }
-    // الجسم: الكتاف، الكوع، المعصم، الحوض
     if (pose.length >= 33) {
       const idx = [11, 12, 13, 14, 15, 16, 23, 24];
       for (var i = 0; i < idx.length; i++) {
@@ -242,7 +227,6 @@ class _SignTestState extends State<SignTest> {
         out[90 + i * 2] = pose[idx[i]].dy;
       }
     }
-    // الوجه: النيف، الفم، العينين
     if (face.length > 263) {
       const idx = [1, 13, 14, 33, 263];
       for (var i = 0; i < idx.length; i++) {
@@ -253,30 +237,7 @@ class _SignTestState extends State<SignTest> {
     return out;
   }
 
-  void addWordFrame(List<double> f) {
-    if (wordScanLeft > 0) {
-      wordBuffer.add(f);
-      wordScanLeft--;
-      wordResult = 'كنسكاني $word ... عاود الإشارة وبدل الزاوية ($wordScanLeft)';
-      if (wordBuffer.length >= 15) {
-        wordData.putIfAbsent(word, () => []).add(List.of(wordBuffer));
-        wordBuffer.clear();
-      }
-      if (wordScanLeft == 0) {
-        wordResult = 'تسجلات $word ✅ [${wordData[word]?.length ?? 0}]';
-        saveData();
-      }
-    } else if (recordingWord) {
-      wordBuffer.add(f);
-      wordResult = 'كنقرا... ${wordBuffer.length}/15';
-      if (wordBuffer.length >= 15) {
-        recordingWord = false;
-        predictWord();
-      }
-    }
-  }
-
-  void predictWord() {
+  ({String? label, double d}) predictWord() {
     String? best;
     var bestD = double.infinity;
     wordData.forEach((label, samples) {
@@ -295,46 +256,87 @@ class _SignTestState extends State<SignTest> {
         }
       }
     });
-    wordResult = best == null ? 'مازال ما علمتي حتى كلمة' : '$best  (${bestD.toStringAsFixed(2)})';
+    return (label: best, d: bestD);
+  }
+
+  void chatFrame(List<double>? letterFeatures) {
+    if (cooldown > 0) cooldown--;
+    wordBuffer.add(wordFeatures());
+    if (wordBuffer.length > 15) wordBuffer.removeAt(0);
+
+    // الحرف: إلا بقات اليد ثابتة
+    if (letterFeatures != null) {
+      final g = classify(letterFeatures);
+      if (g != null && g == current) {
+        stable++;
+        if (stable == 12 && cooldown == 0) {
+          text += g;
+          guess = g;
+          cooldown = 20;
+          stable = 0;
+        }
+      } else {
+        current = g;
+        stable = 0;
+      }
+    }
+
+    // الكلمة: كتقرا بوحدها كل 15 صورة
+    if (wordBuffer.length == 15 && cooldown == 0) {
+      final r = predictWord();
+      if (r.label != null && r.d < 0.9) {
+        if (r.label != lastWord) {
+          text += '${text.isEmpty || text.endsWith(' ') ? '' : ' '}${r.label} ';
+          lastWord = r.label!;
+        }
+        guess = r.label!;
+        cooldown = 20;
+        wordBuffer.clear();
+      } else if (stable < 3) {
+        guess = '?';
+        lastWord = '';
+      }
+    }
   }
 
   void onResult(dynamic result) {
     if (!mounted || cam == null) return;
     setState(() {
-      rightHand = smooth(rightHand, toOffsets(result.rightHandLandmarks));
-      leftHand = smooth(leftHand, toOffsets(result.leftHandLandmarks));
-      pose = smooth(pose, toOffsets(result.poseLandmarks));
-      face = smooth(face, toOffsets(result.faceLandmarks));
+      rightHand = toOffsets(result.rightHandLandmarks);
+      leftHand = toOffsets(result.leftHandLandmarks);
+      pose = toOffsets(result.poseLandmarks);
+      face = toOffsets(result.faceLandmarks);
 
-      if (wordMode) {
-        addWordFrame(wordFeatures());
-        return;
-      }
       final hand = rightHand.length == 21 ? rightHand : leftHand;
-      if (hand.length != 21) {
-        current = null;
-        stable = 0;
-        return;
-      }
-      final features = handFeatures(hand, cam!.value.previewSize!.height,
-              cam!.value.previewSize!.width)
-          .f;
-      if (scanLeft > 0) {
-        data.putIfAbsent(letter, () => []).add(features);
+      final letterFeatures = hand.length == 21
+          ? handFeatures(hand, cam!.value.previewSize!.height,
+                  cam!.value.previewSize!.width)
+              .f
+          : null;
+
+      if (mode == 2) {
+        chatFrame(letterFeatures);
+      } else if (mode == 1) {
+        if (wordScanLeft > 0) {
+          wordBuffer.add(wordFeatures());
+          wordScanLeft--;
+          wordResult = 'كنسكاني $word ... عاود الإشارة وبدل الزاوية ($wordScanLeft)';
+          if (wordBuffer.length >= 15) {
+            wordData.putIfAbsent(word, () => []).add(List.of(wordBuffer));
+            wordBuffer.clear();
+          }
+          if (wordScanLeft == 0) {
+            wordResult = 'تسجلات $word ✅ [${wordData[word]?.length ?? 0}]';
+            saveData();
+          }
+        }
+      } else if (letterFeatures != null && scanLeft > 0) {
+        data.putIfAbsent(letter, () => []).add(letterFeatures);
         scanLeft--;
         status = 'كنسكاني $letter ... دور يدك بشوية ($scanLeft)';
         if (scanLeft == 0) {
           status = 'تسجل $letter ✅';
           saveData();
-        }
-      } else if (readMode) {
-        final guess = classify(features);
-        if (guess != null && guess == current) {
-          stable++;
-          if (stable == 10) text += guess;
-        } else {
-          current = guess;
-          stable = 0;
         }
       }
     });
@@ -353,7 +355,7 @@ class _SignTestState extends State<SignTest> {
     });
     if (all.isEmpty) return null;
     all.sort((a, b) => a.d.compareTo(b.d));
-    if (all.first.d > 1.0) return null;
+    if (all.first.d > 0.7) return null;
     final votes = <String, int>{};
     for (final n in all.take(5)) {
       votes[n.label] = (votes[n.label] ?? 0) + 1;
@@ -370,10 +372,8 @@ class _SignTestState extends State<SignTest> {
     super.dispose();
   }
 
-  Widget button(String label, VoidCallback? onTap) => ElevatedButton(
-        onPressed: onTap,
-        child: Text(label),
-      );
+  Widget button(String label, VoidCallback? onTap) =>
+      ElevatedButton(onPressed: onTap, child: Text(label));
 
   @override
   Widget build(BuildContext context) {
@@ -387,7 +387,7 @@ class _SignTestState extends State<SignTest> {
         actions: [
           Padding(
             padding: const EdgeInsets.only(right: 16),
-            child: Text(wordMode ? 'كلمات' : (readMode ? (current ?? '?') : letter),
+            child: Text(mode == 2 ? guess : (mode == 1 ? 'كلمات' : letter),
                 style: const TextStyle(fontSize: 28, fontWeight: FontWeight.bold)),
           ),
         ],
@@ -398,16 +398,18 @@ class _SignTestState extends State<SignTest> {
             Padding(
               padding: const EdgeInsets.all(8),
               child: Text(
-                wordMode
-                    ? '$wordResult  [${wordData[word]?.length ?? 0}]'
-                    : (readMode
-                        ? (text.isEmpty ? '...' : text)
-                        : '$status  [${data[letter]?.length ?? 0}]'),
+                mode == 2
+                    ? (text.isEmpty ? 'دير شي حركة...' : text)
+                    : mode == 1
+                        ? '$wordResult  [${wordData[word]?.length ?? 0}]'
+                        : '$status  [${data[letter]?.length ?? 0}]',
                 textAlign: TextAlign.center,
-                style: const TextStyle(color: Colors.white, fontSize: 22),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(color: Colors.white, fontSize: 24),
               ),
             ),
-            if (wordMode && !wordRead)
+            if (mode == 1)
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 16),
                 child: TextField(
@@ -424,9 +426,13 @@ class _SignTestState extends State<SignTest> {
             Expanded(
               child: Center(
                 child: ready
-                    ? CameraPreview(cam!,
-                        child: CustomPaint(
-                            painter: BodyPainter(rightHand, leftHand, pose, face)))
+                    ? GestureDetector(
+                        onScaleStart: (_) => zoomStart = zoom,
+                        onScaleUpdate: (d) => setZoom(zoomStart * d.scale),
+                        child: CameraPreview(cam!,
+                            child: CustomPaint(
+                                painter: BodyPainter(rightHand, leftHand, pose, face))),
+                      )
                     : button(loading ? 'كنتسنى...' : 'حل الكاميرا 📷',
                         loading ? null : startCamera),
               ),
@@ -434,56 +440,48 @@ class _SignTestState extends State<SignTest> {
             Wrap(
               spacing: 8,
               alignment: WrapAlignment.center,
-              children: wordMode
-                  ? (wordRead
-                      ? [
-                          button('قرا كلمة', ready && !recordingWord
-                              ? () => setState(() {
-                                    wordBuffer.clear();
-                                    recordingWord = true;
-                                    wordResult = 'كنقرا... 0/15';
-                                  })
-                              : null),
-                          button('تعليم', () => setState(() => wordRead = false)),
-                          button('حروف', () => setState(() => wordMode = false)),
-                        ]
-                      : [
-                          button('سكان كلمة', ready && word.isNotEmpty && wordScanLeft == 0
-                              ? () => setState(() {
-                                    wordBuffer.clear();
-                                    wordScanLeft = 90;
-                                  })
-                              : null),
-                          button('حيد هاد الكلمة', word.isEmpty
-                              ? null
-                              : () {
-                                  setState(() => wordData.remove(word));
-                                  saveData();
-                                }),
-                          button('قرا', () => setState(() => wordRead = true)),
-                          button('حروف', () => setState(() => wordMode = false)),
-                        ])
-                  : readMode
-                      ? [
-                          button('فراغ', () => setState(() => text += ' ')),
-                          button('مسح', () => setState(() => text = '')),
-                          button('تعليم', () => setState(() => readMode = false)),
-                          button('كلمات', () => setState(() => wordMode = true)),
-                        ]
-                      : [
-                          button('رجع', () => setState(() => letterIndex = (letterIndex - 1) % letters.length)),
-                          button('سكان', ready ? () => setState(() => scanLeft = samplesPerScan) : null),
-                          button('التالي', () => setState(() => letterIndex = (letterIndex + 1) % letters.length)),
-                          button('حيد هاد الحرف', () {
-                            setState(() => data.remove(letter));
-                            saveData();
-                          }),
-                          button('قرا', () => setState(() {
-                                readMode = true;
-                                scanLeft = 0;
-                              })),
-                          button('كلمات', () => setState(() => wordMode = true)),
-                        ],
+              children: [
+                button('زوم -', ready ? () => setZoom(zoom - 0.5) : null),
+                button('زوم +', ready ? () => setZoom(zoom + 0.5) : null),
+                if (mode == 0) ...[
+                  button('رجع', () => setState(() => letterIndex = (letterIndex - 1) % letters.length)),
+                  button('سكان', ready ? () => setState(() => scanLeft = samplesPerScan) : null),
+                  button('التالي', () => setState(() => letterIndex = (letterIndex + 1) % letters.length)),
+                  button('حيد هاد الحرف', () {
+                    setState(() => data.remove(letter));
+                    saveData();
+                  }),
+                  button('كلمات', () => setState(() => mode = 1)),
+                ],
+                if (mode == 1) ...[
+                  button('سكان كلمة', ready && word.isNotEmpty && wordScanLeft == 0
+                      ? () => setState(() {
+                            wordBuffer.clear();
+                            wordScanLeft = 90;
+                          })
+                      : null),
+                  button('حيد هاد الكلمة', word.isEmpty
+                      ? null
+                      : () {
+                          setState(() => wordData.remove(word));
+                          saveData();
+                        }),
+                  button('حروف', () => setState(() => mode = 0)),
+                ],
+                if (mode == 2) ...[
+                  button('فراغ', () => setState(() => text += ' ')),
+                  button('مسح', () => setState(() {
+                        text = '';
+                        lastWord = '';
+                      })),
+                  button('تعليم', () => setState(() => mode = 0)),
+                ] else
+                  button('محادثة', () => setState(() {
+                        mode = 2;
+                        wordBuffer.clear();
+                        guess = '?';
+                      })),
+              ],
             ),
           ],
         ),
@@ -504,18 +502,16 @@ class BodyPainter extends CustomPainter {
     [13, 17, 18, 19, 20],
     [0, 17],
   ];
+  // غير الكتاف والدرعان والجسم، بحال الصورة
   static const poseBones = [
     [11, 12], [11, 13], [13, 15], [12, 14], [14, 16],
-    [11, 23], [12, 24], [23, 24], [23, 25], [25, 27],
-    [24, 26], [26, 28], [0, 11], [0, 12],
+    [11, 23], [12, 24], [23, 24],
   ];
+  // غير العينين والنيف والفم
   static const faceLines = [
-    [61, 185, 40, 39, 37, 0, 267, 269, 270, 409, 291],
-    [61, 146, 91, 181, 84, 17, 314, 405, 321, 375, 291],
-    [33, 160, 158, 133, 153, 144, 33],
-    [263, 387, 385, 362, 380, 373, 263],
+    [33, 133], [263, 362], [133, 168, 362],
     [168, 6, 197, 195, 5, 4, 1],
-    [10, 338, 297, 332, 284, 251, 389, 356, 454, 323, 361, 288, 397, 365, 379, 378, 400, 377, 152, 148, 176, 149, 150, 136, 172, 58, 132, 93, 234, 127, 162, 21, 54, 103, 67, 109, 10],
+    [61, 0, 291], [61, 17, 291], [1, 0],
   ];
 
   @override
@@ -529,20 +525,22 @@ class BodyPainter extends CustomPainter {
         ..color = color
         ..strokeWidth = width
         ..strokeCap = StrokeCap.round;
+      final dots = <int>{};
       for (final chain in bones) {
         for (var i = 0; i < chain.length - 1; i++) {
           if (chain[i] < p.length && chain[i + 1] < p.length) {
             canvas.drawLine(at(p, chain[i]), at(p, chain[i + 1]), line);
+            dots.addAll([chain[i], chain[i + 1]]);
           }
         }
       }
-      for (var i = 0; i < p.length; i++) {
+      for (final i in dots) {
         canvas.drawCircle(at(p, i), width, Paint()..color = color);
       }
     }
 
     draw(pose, poseBones, Colors.white, 2);
-    draw(face, faceLines, Colors.yellowAccent, 1.5);
+    draw(face, faceLines, Colors.white, 1.5);
     draw(rightHand, handBones, Colors.pinkAccent, 2.5);
     draw(leftHand, handBones, Colors.cyanAccent, 2.5);
   }
