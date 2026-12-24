@@ -27,6 +27,7 @@ jobs:
             rm -rf android
             cp -r /tmp/hsisa_app/android ./android
           fi
+          echo "kotlin.jvm.target.validation.mode=warning" >> android/gradle.properties
           ls android/app/src/main/
 
       - name: Fix icon and app name
