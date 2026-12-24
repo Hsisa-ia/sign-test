@@ -14,7 +14,7 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: '21'
 
       - uses: subosito/flutter-action@v2
         with:
@@ -27,9 +27,11 @@ jobs:
             rm -rf android
             cp -r /tmp/hsisa_app/android ./android
           fi
+          mkdir -p assets/mediapipe
+          touch assets/mediapipe/.gitkeep
           echo "kotlin.jvm.target.validation.mode=warning" >> android/gradle.properties
-          sed -i -E 's/minSdk[[:space:]]*=[[:space:]]*[^[:space:]]+/minSdk = 28/' android/app/build.gradle.kts
-          grep -n minSdk android/app/build.gradle.kts
+          sed -i -E 's/minSdk = .*/minSdk = 28/' android/app/build.gradle.kts
+          grep minSdk android/app/build.gradle.kts
 
       - name: Fix icon and app name
         run: |
@@ -41,7 +43,6 @@ jobs:
           sed -i 's|image_path:.*|image_path: "assets/icon.jpg"|' pubspec.yaml
           grep -q adaptive_icon_foreground pubspec.yaml || sed -i '/image_path:/a\  adaptive_icon_background: "#000000"\n  adaptive_icon_foreground: "assets/icon.jpg"' pubspec.yaml
           sed -i 's|android:label="[^"]*"|android:label="Hsisa"|' android/app/src/main/AndroidManifest.xml
-          grep -A5 flutter_launcher_icons pubspec.yaml
 
       - run: flutter pub get
       - run: dart run flutter_launcher_icons
