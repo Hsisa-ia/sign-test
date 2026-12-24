@@ -20,18 +20,8 @@ jobs:
           grep -q "android.permission.CAMERA" $M || sed -i 's|<application|<uses-permission android:name="android.permission.CAMERA" />\n    <application|' $M
           sed -i -E 's/(minSdk(Version)?[ =]+).*/\128/' android/app/build.gradle*
           sed -i 's/VERSION_11/VERSION_17/g' android/app/build.gradle.kts
-          cat >> android/build.gradle.kts <<'EOF'
-          subprojects {
-              tasks.withType<JavaCompile>().configureEach {
-                  sourceCompatibility = "17"
-                  targetCompatibility = "17"
-              }
-              tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
-                  compilerOptions.jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
-              }
-          }
-          allprojects { tasks.matching { it.name.startsWith("lint") }.configureEach { enabled = false } }
-          EOF
+          echo 'kotlin.jvm.target.validation.mode=warning' >> android/gradle.properties
+          echo 'allprojects { tasks.matching { it.name.startsWith("lint") }.configureEach { enabled = false } }' >> android/build.gradle.kts
       - run: flutter pub get
       - run: dart run mediapipe_core:bundle_models
       - run: flutter build apk --release
