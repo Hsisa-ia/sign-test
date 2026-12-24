@@ -23,13 +23,14 @@ jobs:
       - name: Create android folder if missing
         run: |
           if [ ! -f android/app/src/main/AndroidManifest.xml ]; then
-            flutter create --platforms=android --project-name hsisa --org com.hsisa /tmp/hsisa_app
+            flutter create --platforms=android --project-name signvoice --org com.hsisa /tmp/hsisa_app
             rm -rf android
             cp -r /tmp/hsisa_app/android ./android
           fi
           echo "kotlin.jvm.target.validation.mode=warning" >> android/gradle.properties
           sed -i -E 's/minSdk[[:space:]]*=[[:space:]]*[^[:space:]]+/minSdk = 28/' android/app/build.gradle.kts
-          grep -n minSdk android/app/build.gradle.kts
+          sed -i -E 's/applicationId[[:space:]]*=[[:space:]]*"[^"]*"/applicationId = "com.hsisa.signvoice"/' android/app/build.gradle.kts
+          grep -n -E 'minSdk|applicationId' android/app/build.gradle.kts
 
       - name: Fix icon and app name
         run: |
